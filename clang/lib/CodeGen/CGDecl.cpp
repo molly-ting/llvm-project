@@ -1594,6 +1594,22 @@ CodeGenFunction::EmitAutoVarAlloca(const VarDecl &D) {
     EmitAndRegisterVariableArrayDimensions(DI, D, EmitDebugInfo);
   }
 
+  // === Add signedness metadata ===
+  if (AllocaAddr.isValid() && D.getType()->isIntegerType()) {
+    llvm::Value *Ptr = AllocaAddr.getPointer();
+
+    if (auto *AI = llvm::dyn_cast<llvm::AllocaInst>(Ptr)) {
+      bool isSigned = D.getType()->isSignedIntegerType();
+      llvm::LLVMContext &Ctx = CGM.getLLVMContext();
+      llvm::Metadata *MDVals[] = {
+          llvm::MDString::get(Ctx, isSigned ? "signed" : "unsigned")
+      };
+
+      llvm::MDNode *MD = llvm::MDNode::get(Ctx, MDVals);
+      AI->setMetadata("var.signedness", MD);
+    }
+  }
+
   setAddrOfLocalVar(&D, address);
   emission.Addr = address;
   emission.AllocaAddr = AllocaAddr;
@@ -2573,6 +2589,23 @@ void CodeGenFunction::EmitParmDecl(const VarDecl &D, ParamValue Arg,
   if (DoStore)
     EmitStoreOfScalar(ArgVal, lv, /* isInitialization */ true);
 
+  // === Attach var.signedness metadata for parameter ===
+  if (DeclPtr.isValid() && D.getType()->isIntegerType()) {
+    llvm::Value *Ptr = DeclPtr.getPointer();
+    // strip casts just in case
+    Ptr = Ptr->stripPointerCasts();
+
+    if (auto *AI = llvm::dyn_cast<llvm::AllocaInst>(Ptr)) {
+      bool isSigned = D.getType()->isSignedIntegerType();
+      llvm::LLVMContext &Ctx = CGM.getLLVMContext();
+      llvm::Metadata *MDVals[] = {
+          llvm::MDString::get(Ctx, isSigned ? "signed" : "unsigned")
+      };
+
+      llvm::MDNode *MD = llvm::MDNode::get(Ctx, MDVals);
+      AI->setMetadata("var.signedness", MD);
+    }
+  }
   setAddrOfLocalVar(&D, DeclPtr);
 
   // Emit debug info for param declarations in non-thunk functions.

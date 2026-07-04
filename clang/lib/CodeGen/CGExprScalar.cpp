@@ -216,6 +216,20 @@ static bool CanElideOverflowCheck(const ASTContext &Ctx, const BinOpInfo &Op) {
          (2 * Ctx.getTypeSize(RHSTy)) < PromotedSize;
 }
 
+static void attachSignednessMetadata(llvm::Instruction *I,
+                                     clang::QualType QT,
+                                     llvm::LLVMContext &Ctx) {
+  if (!QT->isIntegerType())
+    return;
+
+  bool isSigned = QT->isSignedIntegerType();
+  llvm::Metadata *MDVals[] = {
+      llvm::MDString::get(Ctx, isSigned ? "signed" : "unsigned")
+  };
+  llvm::MDNode *MD = llvm::MDNode::get(Ctx, MDVals);
+  I->setMetadata("signedness", MD);
+}
+
 class ScalarExprEmitter
   : public StmtVisitor<ScalarExprEmitter, Value*> {
   CodeGenFunction &CGF;
@@ -709,7 +723,7 @@ public:
   }
 
   // Binary Operators.
-  Value *EmitMul(const BinOpInfo &Ops) {
+  Value *EmitMulHandler(const BinOpInfo &Ops) {
     if (Ops.Ty->isSignedIntegerOrEnumerationType()) {
       switch (CGF.getLangOpts().getSignedOverflowBehavior()) {
       case LangOptions::SOB_Defined:
@@ -756,6 +770,15 @@ public:
       return EmitFixedPointBinOp(Ops);
     return Builder.CreateMul(Ops.LHS, Ops.RHS, "mul");
   }
+
+  Value *EmitMul(const BinOpInfo &Ops) {
+    Value *Res = EmitMulHandler(Ops);
+    if (auto *I = llvm::dyn_cast<llvm::Instruction>(Res)) {
+      attachSignednessMetadata(I, Ops.Ty, CGF.getLLVMContext());
+    }
+    return Res;
+  }
+
   /// Create a binary op that checks for overflow.
   /// Currently only supports +, - and *.
   Value *EmitOverflowCheckedBinOp(const BinOpInfo &Ops);
@@ -772,6 +795,7 @@ public:
 
   Value *EmitDiv(const BinOpInfo &Ops);
   Value *EmitRem(const BinOpInfo &Ops);
+  Value *EmitAddHandler(const BinOpInfo &op);
   Value *EmitAdd(const BinOpInfo &Ops);
   Value *EmitSub(const BinOpInfo &Ops);
   Value *EmitShl(const BinOpInfo &Ops);
@@ -3576,7 +3600,7 @@ static Value* tryEmitFMulAdd(const BinOpInfo &op,
   return nullptr;
 }
 
-Value *ScalarExprEmitter::EmitAdd(const BinOpInfo &op) {
+Value *ScalarExprEmitter::EmitAddHandler(const BinOpInfo &op) {
   if (op.LHS->getType()->isPointerTy() ||
       op.RHS->getType()->isPointerTy())
     return emitPointerArithmetic(CGF, op, CodeGenFunction::NotSubtraction);
@@ -3620,6 +3644,14 @@ Value *ScalarExprEmitter::EmitAdd(const BinOpInfo &op) {
     return EmitFixedPointBinOp(op);
 
   return Builder.CreateAdd(op.LHS, op.RHS, "add");
+}
+
+Value *ScalarExprEmitter::EmitAdd(const BinOpInfo &op) {
+  Value *Res = EmitAddHandler(op);
+  if (auto *I = llvm::dyn_cast<llvm::Instruction>(Res)) {
+    attachSignednessMetadata(I, op.Ty, CGF.getLLVMContext());
+  }
+  return Res;
 }
 
 /// The resulting value must be calculated with exact precision, so the operands
